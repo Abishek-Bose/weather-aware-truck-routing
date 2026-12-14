@@ -50,7 +50,7 @@ export default function RecommendationBanner({
           {bestCoverage === undefined
             ? 'The forecast does not cover enough of any route. '
             : `Only ${Math.round(bestCoverage * 100)}% of the best route has a forecast. `}
-          Try again in a minute.
+          Try again later.
         </Typography>
       )}
       {notes.map((note) => (

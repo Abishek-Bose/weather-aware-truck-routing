@@ -15,13 +15,13 @@ describe('RecommendationBanner', () => {
         recommendation={insufficientPlan.recommendation}
         onRetry={vi.fn()}
         bestCoverage={0.42}
-        notes={['Weather is partly unavailable right now. Try again in a minute.']}
+        notes={['Weather is partly unavailable right now. Try again later.']}
       />,
     )
     const title = 'Not enough forecast to recommend a route'
     expect(screen.getAllByText(title)).toHaveLength(1)
     expect(
-      screen.getByText(/Only 42% of the best route has a forecast. Try again in a minute./),
+      screen.getByText(/Only 42% of the best route has a forecast. Try again later./),
     ).toBeInTheDocument()
     expect(screen.getByText(/Weather is partly unavailable/)).toBeInTheDocument()
   })

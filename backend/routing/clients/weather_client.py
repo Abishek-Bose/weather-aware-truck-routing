@@ -54,6 +54,7 @@ CELL_DECIMALS = 3  # a centre is a multiple of 0.125, so this loses nothing
 SECONDS_PER_HOUR = 3600
 HTTP_TOO_MANY_REQUESTS = 429
 HTTP_SERVER_ERROR = 500
+MAX_REASON_CHARS = 120  # of a 429 reason, in the log
 
 # The plan and the heatmap both ask for the forecast up to this many hours past the departure
 # hour. With the same horizon, a cell shared by both (same 0.25 degree cell, same current hour)
@@ -177,7 +178,7 @@ def _fetch_chunk(
             logger.warning("Open-Meteo request failed (%s)", type(error).__name__)
             continue
         if response.status_code == HTTP_TOO_MANY_REQUESTS:
-            logger.warning("Open-Meteo rate limit reached")
+            logger.warning("Open-Meteo rate limit reached: %s", _limit_reason(response))
             return [None] * len(cells), calls, RATE_LIMITED
         if response.status_code >= HTTP_SERVER_ERROR:
             logger.warning("Open-Meteo server error %s", response.status_code)
@@ -191,6 +192,16 @@ def _fetch_chunk(
             logger.warning("Open-Meteo returned invalid JSON")
             return [None] * len(cells), calls, OK
     return [None] * len(cells), calls, UNAVAILABLE
+
+
+def _limit_reason(response: httpx.Response) -> str:
+    """Open-Meteo's `reason` for a 429, which names the limit hit (minutely, hourly or daily)."""
+    try:
+        reason = response.json().get("reason")
+    except (ValueError, AttributeError):  # no JSON, or JSON that is not an object
+        reason = None
+    # One line, so the text cannot fake further log lines.
+    return " ".join(str(reason).split())[:MAX_REASON_CHARS] if reason else "no reason given"
 
 
 def forecast_horizon(departure_utc: datetime) -> datetime:

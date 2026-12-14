@@ -46,9 +46,11 @@ if not SECRET_KEY:
         raise ImproperlyConfigured("DJANGO_SECRET_KEY must be set when DJANGO_DEBUG is not true.")
 
 ALLOWED_HOSTS = _env_list("DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1")
-_render_host = os.environ.get("RENDER_EXTERNAL_HOSTNAME", "").strip()  # set by Render
-if _render_host:
-    ALLOWED_HOSTS.append(_render_host)
+# Set by Vercel, as host names without a scheme: the production domain and this deployment's own.
+for _name in ("VERCEL_PROJECT_PRODUCTION_URL", "VERCEL_URL"):
+    _host = os.environ.get(_name, "").strip()
+    if _host and _host not in ALLOWED_HOSTS:
+        ALLOWED_HOSTS.append(_host)
 CORS_ALLOWED_ORIGINS = _env_list("CORS_ALLOWED_ORIGINS", "http://localhost:5173")
 CSRF_TRUSTED_ORIGINS = _env_list("DJANGO_CSRF_TRUSTED_ORIGINS", "")
 
@@ -69,8 +71,9 @@ MIDDLEWARE = [
 ]
 
 ROOT_URLCONF = "config.urls"
+# WSGI only: with an ASGI entry point Vercel would run Django under ASGI, where each request opens
+# its own database connection.
 WSGI_APPLICATION = "config.wsgi.application"
-ASGI_APPLICATION = "config.asgi.application"
 
 DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
 if not DATABASE_URL:
@@ -107,8 +110,9 @@ REST_FRAMEWORK = {
 # entries would evict them before the next request.
 CACHE_MAX_ENTRIES = 20_000
 
-# "locmem" (default) is per process: run one gunicorn worker with threads. "db" is shared
-# between workers; create its table once with `manage.py createcachetable`.
+# "locmem" (default) is per process: each server instance keeps its own copy, and a request on a
+# fresh instance fetches again. "db" is shared between instances; create its table once with
+# `manage.py createcachetable`. Every cache call is then a database query.
 if os.environ.get("DJANGO_CACHE", "").strip().lower() == "db":
     CACHES = {
         "default": {
@@ -157,10 +161,9 @@ STORAGES = {
 }
 
 if not DEBUG:
-    # Behind the host's TLS proxy (Render): trust its forwarded protocol and require HTTPS.
+    # Behind the host's TLS proxy (Vercel): trust its forwarded protocol and require HTTPS.
     SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
     SECURE_SSL_REDIRECT = _env_bool("DJANGO_SECURE_SSL_REDIRECT", True)
-    SECURE_REDIRECT_EXEMPT = [r"^api/health$"]  # the platform's health check may use plain HTTP
     SESSION_COOKIE_SECURE = True
     CSRF_COOKIE_SECURE = True
     # HSTS is sticky in browsers, so the default is one hour. Set DJANGO_HSTS_SECONDS higher

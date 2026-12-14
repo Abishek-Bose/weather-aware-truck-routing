@@ -15,7 +15,8 @@ ENV_NAMES = (
     "DJANGO_NUM_PROXIES",
     "DATABASE_URL",
     "DATABASE_SSL_REQUIRE",
-    "RENDER_EXTERNAL_HOSTNAME",
+    "VERCEL_PROJECT_PRODUCTION_URL",
+    "VERCEL_URL",
 )
 SETTINGS_FILE = Path(__file__).resolve().parents[2] / "config" / "settings.py"
 URL = "postgres://user:pw@db.example.com:5432/app"
@@ -103,14 +104,31 @@ def test_hosts_and_origins_come_from_the_environment(load):
     s = load(
         **production(
             DJANGO_ALLOWED_HOSTS="api.example.com",
-            RENDER_EXTERNAL_HOSTNAME="svc.onrender.com",
+            VERCEL_PROJECT_PRODUCTION_URL="api-app.vercel.app",
+            VERCEL_URL="api-app-a1b2c3d4e-team.vercel.app",
             CORS_ALLOWED_ORIGINS="https://app.example.com",
             DJANGO_CSRF_TRUSTED_ORIGINS="https://app.example.com",
         )
     )
-    assert s.ALLOWED_HOSTS == ["api.example.com", "svc.onrender.com"]
+    assert s.ALLOWED_HOSTS == [
+        "api.example.com",
+        "api-app.vercel.app",
+        "api-app-a1b2c3d4e-team.vercel.app",
+    ]
     assert s.CORS_ALLOWED_ORIGINS == ["https://app.example.com"]
     assert s.CSRF_TRUSTED_ORIGINS == ["https://app.example.com"]
+
+
+def test_vercel_hosts_are_added_once_and_only_when_set(load):
+    assert load(**production()).ALLOWED_HOSTS == ["localhost", "127.0.0.1"]
+    s = load(
+        **production(
+            DJANGO_ALLOWED_HOSTS="api-app.vercel.app",
+            VERCEL_PROJECT_PRODUCTION_URL=" api-app.vercel.app ",
+            VERCEL_URL="",
+        )
+    )
+    assert s.ALLOWED_HOSTS == ["api-app.vercel.app"]
 
 
 def test_cache_is_the_database_cache_when_asked(load):

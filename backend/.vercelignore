@@ -1,0 +1,6 @@
+# A CLI deploy uploads the working folder. Keep local secrets and caches out of it.
+.env
+.venv/
+.pytest_cache/
+.ruff_cache/
+staticfiles/

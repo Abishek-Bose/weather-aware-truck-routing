@@ -142,22 +142,25 @@ npm run dev                       # http://localhost:5173
 
 ## Deploying
 
-**Backend on Render.** `render.yaml` is a blueprint for one free Python web service rooted at `backend/`:
+Both halves run as free Vercel (Hobby) projects from this repository. The database is a free Neon PostgreSQL.
 
-- The build installs requirements and runs `collectstatic`.
-- The start command runs `migrate`, then gunicorn with 1 worker and 4 threads. One worker keeps the in-memory cache (`DJANGO_CACHE=locmem`) shared by every request.
-- The database is a free Neon PostgreSQL. Render's own free database is deleted after 30 days.
-- The blueprint generates `DJANGO_SECRET_KEY` and sets `DJANGO_DEBUG=false`.
-- Render's hostname is added to the allowed hosts automatically.
-- Enter these three in the Render dashboard:
-  - `DATABASE_URL`: the Neon connection string, with `sslmode=require`.
+**Backend project, root directory `backend`.**
+
+- Vercel finds `manage.py` and builds Django into one function from `config.wsgi.application`. It installs `requirements.txt` on Python 3.13 (`.python-version`) and runs `collectstatic`.
+- There is no `pyproject.toml`: Vercel would read it as the dependency list instead of `requirements.txt`. Ruff and pytest settings live in `ruff.toml` and `pytest.ini`.
+- `vercel.json` runs `python manage.py migrate --noinput` as the build command and pins the function to `iad1` (Washington, D.C.). The build imports the settings, so `DATABASE_URL` and `DJANGO_SECRET_KEY` must be set for every environment that builds (Production, and Preview if used). A preview build migrates the same database.
+- The project's own domains (`VERCEL_PROJECT_PRODUCTION_URL`, `VERCEL_URL`) are added to the allowed hosts automatically.
+- Environment variables to set in the project:
+  - `DATABASE_URL`: the Neon connection string (the host without `-pooler`), with `sslmode=require`.
   - `ROUTING_API_KEY`
-  - `CORS_ALLOWED_ORIGINS`: the Vercel URL.
-- `DJANGO_NUM_PROXIES` (default 1) sets how many proxy hops the rate limiter skips when it reads the client address.
+  - `DJANGO_SECRET_KEY`: a long random value.
+  - `CORS_ALLOWED_ORIGINS`: the frontend URL.
+  - `DJANGO_NUM_PROXIES=1`. Vercel replaces `X-Forwarded-For` with the client's address, and the rate limiter reads it from there.
+- The in-memory cache belongs to one function instance, and so do the rate-limit counters. A request that reaches a fresh instance fetches the weather again and starts new counts.
 
-On the free plan the service sleeps after 15 minutes idle, so the first request after a pause waits for it to start.
+**Why not Render.** Open-Meteo's free limit counts calls per IP address. On Render's free plan many apps share a few outgoing addresses per region. In Oregon, Ohio and Frankfurt the daily limit was already used up before this app's first request, so every checkpoint came back Unknown. The same request from a Vercel function got its forecast. That was observed on 14 Dec 2026, not guaranteed: Vercel's free plan also sends traffic from shared, changing addresses, so a busy address could hit the same limit.
 
-**Frontend on Vercel.** Set the root directory to `frontend`, the build command to `npm run build` and the output to `dist`. Set `VITE_API_BASE_URL` to the Render URL plus `/api`, then add the Vercel URL to `CORS_ALLOWED_ORIGINS` on the backend.
+**Frontend project, root directory `frontend`.** Use the Vite preset (build `npm run build`, output `dist`). Set `VITE_API_BASE_URL` to the backend URL plus `/api`. Then add the frontend URL to `CORS_ALLOWED_ORIGINS` on the backend and redeploy it.
 
 ## Tests
 
@@ -176,7 +179,7 @@ cd backend && ruff check . && ruff format --check . && pytest
 cd frontend && npm run lint && npm run typecheck && npm run format:check && npm run test && npm run build
 ```
 
-Counts: 489 backend tests, 139 frontend tests in 16 files, and 6 end-to-end scenarios in Chrome, plus the layout check.
+Counts: 497 backend tests, 139 frontend tests in 16 files, and 6 end-to-end scenarios in Chrome, plus the layout check.
 
 ## Assumptions and known limits
 
@@ -188,16 +191,17 @@ Counts: 489 backend tests, 139 frontend tests in 16 files, and 6 end-to-end scen
 - **Forecast range.** The plan and heatmap cover 48 hours from the departure hour. A checkpoint reached later has no forecast and is Unknown.
 - **Weather cells.** Weather is fetched per 0.25 degree grid cell and shared between checkpoints, the heatmap and later requests. A checkpoint's forecast point can be up to about 12 mi from the checkpoint. At the 10 mi interval, neighbouring checkpoints often fall in the same cell. Each still uses the forecast hour at its own ETA, but they share one location's forecast. On the demo trip, 355 checkpoints use 249 locations. A checkpoint's time zone also comes from its cell, so near a time-zone line its ETA may be shown in the neighbouring zone. The time itself is correct, and the zone is always labelled.
 - **Heatmap size.** The heatmap shows at most 250 cells within 30 mi of the routes, with wider spacing on long trips.
-- **Open-Meteo quota.** The free tier allows 600 calls a minute, 5,000 an hour and 10,000 a day. Their docs don't say how a multi-location request is counted, so the app assumes each location counts as one call. It caches for 30 minutes and sends at most 100 locations per request. If the limit is hit, the affected checkpoints show Unknown and the plan carries a note asking the user to try again in a minute. A heatmap with missing cells is not cached, so a retry fills it in. The app does not guess missing weather.
+- **Open-Meteo quota.** The free tier allows 600 calls a minute, 5,000 an hour and 10,000 a day. Their docs don't say how a multi-location request is counted, so the app assumes each location counts as one call. It caches for 30 minutes and sends at most 100 locations per request. The limit is counted per IP address, so a host whose outgoing address is shared by many apps can run out before this app asks (see Deploying). If the limit is hit, the affected checkpoints show Unknown, the plan carries a note asking the user to try again later, and the server log records which limit Open-Meteo named. A heatmap with missing cells is not cached, so a retry fills it in. The app does not guess missing weather.
 - **Departure window.** A departure up to 15 minutes in the past is treated as now. A departure up to 7 days ahead is accepted.
-- **Free-tier cold start.** On a free Render plan the first request after idle time can take a while.
+- **Free-tier cold start.** After idle time the first request starts a new function instance, and the free Neon database may need a moment to wake up, so it takes longer.
 - **US only.** Place search is limited to the US, and there is no handling for crossing the antimeridian.
 - **Route shapes.** The map draws a simplified copy of each route (0.03 mi tolerance). Checkpoints use the full geometry.
-- Rate limits: plan 30 per minute, heatmap 30 per minute, geocode 60 per minute.
+- Rate limits: plan 30 per minute, heatmap 30 per minute, geocode 60 per minute, counted per server instance.
 
 ### Known issues
 
 - The cache size limit counts entries, not memory.
+- Only the backend's production and per-deployment Vercel domains are allowed hosts. Its branch aliases return 400 unless they are added to `DJANGO_ALLOWED_HOSTS`.
 - The "at least 1 mi apart" error is styled differently from the other field errors.
 - Slider hour 0 is the departure hour rounded down, so an 08:30 departure shows 08:00.
 - A first (cold) live plan takes about 9 s locally. Repeat plans take under 3 s.

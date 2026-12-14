@@ -412,6 +412,13 @@ def test_throttle_without_proxy_count_trusts_the_header(api, built, monkeypatch,
     assert _throttled_statuses(api, monkeypatch, SPOOFED) == [200, 200, 200]
 
 
+def test_throttle_reads_the_single_address_vercel_sends(api, built, monkeypatch, settings):
+    """Vercel replaces X-Forwarded-For with the client's address alone."""
+    settings.REST_FRAMEWORK = {**settings.REST_FRAMEWORK, "NUM_PROXIES": 1}
+    values = ["1.1.1.1", "2.2.2.2", "1.1.1.1", "2.2.2.2", "1.1.1.1"]
+    assert _throttled_statuses(api, monkeypatch, values) == [200, 200, 200, 200, 429]
+
+
 def test_throttle_with_proxy_count_still_separates_real_clients(api, built, monkeypatch, settings):
     settings.REST_FRAMEWORK = {**settings.REST_FRAMEWORK, "NUM_PROXIES": 1}
     statuses = _throttled_statuses(api, monkeypatch, ["1.1.1.1, 9.9.9.9", "1.1.1.1, 8.8.8.8"] * 2)

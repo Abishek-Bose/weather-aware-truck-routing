@@ -257,6 +257,40 @@ def test_429_gives_unknown_without_retry():
     assert result.http_calls == 1
 
 
+@pytest.mark.parametrize(
+    ("response", "logged"),
+    [
+        (
+            # Open-Meteo's own 429 body
+            httpx.Response(
+                429,
+                json={
+                    "reason": "Daily API request limit exceeded. Please try again tomorrow.",
+                    "error": True,
+                },
+            ),
+            "rate limit reached: Daily API request limit exceeded. Please try again tomorrow.",
+        ),
+        (httpx.Response(429, json={"reason": "x" * 500}), "rate limit reached: " + "x" * 120),
+        (
+            httpx.Response(429, json={"reason": "Hourly limit\nINFO fake line\r\n"}),
+            "rate limit reached: Hourly limit INFO fake line",
+        ),
+        (httpx.Response(429, text="Too Many Requests"), "rate limit reached: no reason given"),
+        (httpx.Response(429, json=["not", "an", "object"]), "rate limit reached: no reason given"),
+        (httpx.Response(429, json={"error": True}), "rate limit reached: no reason given"),
+    ],
+    ids=["daily", "long-reason-cut", "newlines-joined", "not-json", "json-list", "no-reason"],
+)
+def test_a_429_logs_which_limit_was_hit(caplog, response, logged):
+    client = httpx.Client(transport=httpx.MockTransport(lambda request: response))
+    with caplog.at_level("WARNING", logger="routing.clients.weather_client"):
+        result = fetch_hourly([BUFFALO], client=client)
+    assert result.series == [None]
+    assert result.rate_limited
+    assert [r.getMessage() for r in caplog.records] == [f"Open-Meteo {logged}"]
+
+
 def test_late_evening_request_covers_a_trip_past_local_midnight():
     # 20:20 Pacific on 14 Dec is 04:20Z on 15 Dec; a 10 h trip ends 14:20Z.
     now = datetime(2026, 12, 15, 4, 20, tzinfo=UTC)

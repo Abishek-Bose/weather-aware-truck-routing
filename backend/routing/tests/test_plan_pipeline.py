@@ -297,7 +297,7 @@ class FailingSecondHalf(FakeWeather):
 def test_failed_weather_adds_a_note_and_leaves_unknowns(rate_limited, note):
     plan, _, _ = run(THREE_ROUTES[:2], weather=FailingSecondHalf(rate_limited))
     assert plan["notes"] == ["Only 2 distinct routes found", note]
-    assert "Try again in a minute" in note
+    assert note.endswith("Try again later.")
     for route in plan["routes"]:
         summary = route["summary"]
         assert summary["unknown_mi"] > 0

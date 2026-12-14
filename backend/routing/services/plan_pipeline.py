@@ -237,11 +237,11 @@ def _summary_json(summary: recommend.RouteSummary) -> dict:
 
 WEATHER_RATE_LIMITED_NOTE = (
     "Weather is partly unavailable right now: the forecast service limit was reached. "
-    "Try again in a minute."
+    "Try again later."
 )
 WEATHER_FAILED_NOTE = (
     "Weather is partly unavailable right now: the forecast service did not respond. "
-    "Try again in a minute."
+    "Try again later."
 )
 
 
