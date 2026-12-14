@@ -1,0 +1,2 @@
+# Output of `manage.py collectstatic` (created at deploy time)
+staticfiles/

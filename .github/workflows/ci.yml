@@ -16,6 +16,23 @@ jobs:
   backend:
     name: Backend (ruff, pytest)
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: weather_routing
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://ci:ci@localhost:5432/weather_routing
+      DJANGO_SETTINGS_MODULE: config.settings_test
     defaults:
       run:
         working-directory: backend
@@ -31,6 +48,7 @@ jobs:
       - run: pip install -r requirements-dev.txt
       - run: ruff check .
       - run: ruff format --check .
+      - run: python manage.py makemigrations --check --dry-run
       - run: pytest
 
   frontend:

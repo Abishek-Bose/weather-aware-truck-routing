@@ -9,6 +9,8 @@ import math
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import IntEnum
+from functools import lru_cache
+from typing import NamedTuple
 
 
 class Level(IntEnum):
@@ -113,6 +115,7 @@ def _check_load(load_lb: int) -> None:
         raise ValueError(f"load_lb must be an int >= 0, got {load_lb!r}")
 
 
+@lru_cache(maxsize=65_536, typed=True)  # pure, and forecasts repeat values a lot
 def wind_level(gust_mph: float, load_lb: int) -> Level:
     gust = _clean(gust_mph, "gust_mph", MAX_GUST_MPH)
     _check_load(load_lb)
@@ -142,6 +145,7 @@ def _precip_level(
     return Level.LOW
 
 
+@lru_cache(maxsize=65_536, typed=True)
 def rain_level(rain_in_hr: float) -> Level:
     return _precip_level(
         rain_in_hr,
@@ -153,6 +157,7 @@ def rain_level(rain_in_hr: float) -> Level:
     )
 
 
+@lru_cache(maxsize=65_536, typed=True)
 def snow_level(snow_in_hr: float) -> Level:
     return _precip_level(
         snow_in_hr,
@@ -196,14 +201,46 @@ def _factor(value: float | None, maximum: float) -> float | None:
     return value if _is_valid_factor(value, maximum) else None
 
 
+def _factors(weather: Weather) -> tuple[float | None, float | None, float | None]:
+    """Gust, rain and snow, each None when missing or unusable."""
+    return (
+        _factor(weather.gust_mph, MAX_GUST_MPH),
+        _factor(weather.rain_in_hr, MAX_PRECIP_IN_HR),
+        _factor(weather.snow_in_hr, MAX_PRECIP_IN_HR),
+    )
+
+
+class FactorLevels(NamedTuple):
+    """The level of each weather factor (None when missing) and the worst of them."""
+
+    wind: Level | None
+    rain: Level | None
+    snow: Level | None
+
+    @property
+    def overall(self) -> Level | None:
+        return max((lvl for lvl in self if lvl is not None), default=None)
+
+
+def factor_levels(weather: Weather | None, load_lb: int) -> FactorLevels:
+    """The same levels as `classify`, without building the reason text."""
+    _check_load(load_lb)
+    if weather is None:
+        return FactorLevels(None, None, None)
+    gust, rain, snow = _factors(weather)
+    return FactorLevels(
+        wind_level(gust, load_lb) if gust is not None else None,
+        rain_level(rain) if rain is not None else None,
+        snow_level(snow) if snow is not None else None,
+    )
+
+
 def classify(weather: Weather | None, load_lb: int) -> CheckpointRisk:
     _check_load(load_lb)
     if weather is None:
         return CheckpointRisk(None, None, None, None, False, UNKNOWN_REASON)
 
-    gust = _factor(weather.gust_mph, MAX_GUST_MPH)
-    rain = _factor(weather.rain_in_hr, MAX_PRECIP_IN_HR)
-    snow = _factor(weather.snow_in_hr, MAX_PRECIP_IN_HR)
+    gust, rain, snow = _factors(weather)
 
     wind_lvl = None if gust is None else wind_level(gust, load_lb)
     rain_lvl = None if rain is None else rain_level(rain)

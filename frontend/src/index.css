@@ -1,8 +1,7 @@
-body {
+html,
+body,
+#root {
+  height: 100%;
   margin: 0;
-  font-family: system-ui, sans-serif;
-}
-
-main {
-  padding: 1rem 1.5rem;
+  overflow: hidden;
 }

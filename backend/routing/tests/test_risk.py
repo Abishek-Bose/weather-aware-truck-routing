@@ -7,6 +7,7 @@ from routing.services.risk import (
     Level,
     Weather,
     classify,
+    factor_levels,
     rain_level,
     snow_level,
     wind_level,
@@ -341,3 +342,37 @@ def test_negative_noise_edge_is_zero_for_classification_and_display():
     risk = classify(Weather(-5e-10, 0, 0), 0)
     assert risk.wind == L
     assert risk.reason == "Gust 0 mph, rain 0 in/hr and snow 0 in/hr: Low"
+
+
+def test_factor_levels_match_classify_for_every_kind_of_input():
+    values = [None, math.nan, math.inf, -1.0, -5e-10, 0.0, 0.07, 24.9, 25, 34.96, 35.0, 44.99]
+    values += [45, 54.99, 55, 251, 3.0, 3.0004, 20.5]
+    for gust in values:
+        for rain in values:
+            for snow in (None, 0.0, 0.5, 1.0, 2.0, 3.0004, True, 25):
+                for load in (0, 30_000, 30_001, 40_001, 80_000):
+                    weather = Weather(gust, rain, snow)
+                    levels = factor_levels(weather, load)
+                    result = classify(weather, load)
+                    assert (levels.overall, levels.wind, levels.rain, levels.snow) == (
+                        result.overall,
+                        result.wind,
+                        result.rain,
+                        result.snow,
+                    )
+    for load in (0, 35_000):
+        assert factor_levels(None, load).overall is None
+    for load in (-1, True, 1.5):
+        with pytest.raises(ValueError):
+            factor_levels(None, load)
+    with pytest.raises(ValueError):
+        factor_levels(Weather(1, 1, 1), -1)
+
+
+def test_cached_level_functions_do_not_mix_up_bools_and_numbers():
+    assert wind_level(1, 0) == L
+    with pytest.raises(ValueError):
+        wind_level(True, 0)
+    assert wind_level(1.0, 0) == L
+    with pytest.raises(ValueError):
+        wind_level(True, 0)  # the earlier numeric call must not be reused for True

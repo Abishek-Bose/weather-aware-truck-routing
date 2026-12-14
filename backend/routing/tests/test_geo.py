@@ -8,6 +8,7 @@ from routing.services.geo import (
     cumulative_miles,
     haversine_mi,
     sample_checkpoints,
+    simplify_indices,
 )
 
 MI_PER_DEG = math.radians(1) * EARTH_RADIUS_MI  # one degree along a meridian
@@ -197,3 +198,73 @@ def test_v02_total_ratio(total, ok):
     else:
         with pytest.raises(ValueError):
             sample_checkpoints(points, 25, total)
+
+
+def _wiggly_route(count: int = 3000) -> list[tuple[float, float]]:
+    """A 200 mi eastward route with a gentle wave and small noise."""
+    return [
+        (40 + 0.3 * math.sin(i / 200) + 0.0004 * ((i * 7919) % 11 - 5), -100 + i * 0.001)
+        for i in range(count)
+    ]
+
+
+def _max_deviation(original, kept) -> float:
+    """Largest distance from an original point to the simplified line, in miles."""
+    worst = 0.0
+    j = 0
+    for p in original:
+        while j < len(kept) - 2 and p[1] > kept[j + 1][1]:
+            j += 1
+        a, b = kept[j], kept[j + 1]
+        t = 0.0 if b[1] == a[1] else min(1.0, max(0.0, (p[1] - a[1]) / (b[1] - a[1])))
+        on_line = (a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]))
+        worst = max(worst, haversine_mi(p, on_line))
+    return worst
+
+
+def simplify(points, tolerance_mi):
+    """The points `simplify_indices` keeps."""
+    return [points[i] for i in simplify_indices(points, tolerance_mi)]
+
+
+def test_s01_simplify_keeps_endpoints_and_reduces():
+    points = _wiggly_route()
+    kept = simplify(points, 0.03)
+    assert kept[0] == points[0]
+    assert kept[-1] == points[-1]
+    assert len(kept) < len(points) / 3
+    assert all(p in set(points) for p in kept)
+
+
+def test_s02_simplify_stays_within_tolerance():
+    points = _wiggly_route()
+    assert _max_deviation(points, simplify(points, 0.03)) <= 0.03 * 1.05
+
+
+def test_s03_simplify_straight_line_and_short_input():
+    line = [(40.0, -100.0 + i * 0.01) for i in range(50)]
+    assert simplify(line, 0.01) == [line[0], line[-1]]
+    assert simplify(line[:2], 0.01) == line[:2]
+    assert simplify([], 0.01) == []
+
+
+def test_s04_simplify_zero_tolerance_keeps_corners():
+    corner = [(0.0, 0.0), (0.0, 1.0), (1.0, 1.0)]
+    assert simplify(corner, 0) == corner
+
+
+@pytest.mark.parametrize("tolerance", [-0.1, math.nan, math.inf])
+def test_s05_simplify_rejects_bad_tolerance(tolerance):
+    with pytest.raises(ValueError):
+        simplify([(0, 0), (1, 1), (2, 0)], tolerance)
+
+
+def test_s06_simplify_indices_are_fast_and_sorted_on_a_long_route():
+    points = [
+        (40.0 + 0.2 * math.sin(i / 90), -100.0 + i * 0.0005 + 0.0002 * (i % 7))
+        for i in range(15_000)
+    ]
+    started = time.perf_counter()
+    kept = simplify_indices(points, 0.03)
+    assert time.perf_counter() - started < 3  # about 0.2 s here
+    assert kept[0] == 0 and kept[-1] == len(points) - 1 and kept == sorted(set(kept))
