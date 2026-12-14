@@ -2,7 +2,7 @@
 
 A React and Django app that picks the safest truck route by checking the forecast where the truck will be, at the time it gets there. You enter an origin, a destination, a departure time and a load weight. The app returns up to three truck routes, scores the weather risk every 10, 25 or 50 miles, recommends one route with a plain reason, and draws a risk heatmap with a 0 to 48 hour slider.
 
-- **Live app:** TODO
+- **Live app:** https://weather-aware-truck-routing-one-liard.vercel.app (API: https://weather-routing-api-nu.vercel.app/api/health)
 - **Walkthrough video:** TODO
 
 ## How a plan is built
