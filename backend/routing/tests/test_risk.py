@@ -282,3 +282,62 @@ def test_bad_factor_is_missing_not_an_error(weather, missing):
 def test_negative_zero_prints_as_zero():
     risk = classify(Weather(-0.0, -0.0, -0.0), 0)
     assert risk.reason == "Gust 0 mph, rain 0 in/hr and snow 0 in/hr: Low"
+
+
+@pytest.mark.parametrize(
+    ("weather", "load", "reason"),
+    [
+        pytest.param(Weather(12.34, 0, 0), 0, "Gust 12.3 mph, rain", id="R1-gust-1dp"),
+        pytest.param(Weather(0, 0, 1.23456), 0, "Snow 1.235 in/hr: High", id="R1-snow-3dp"),
+        pytest.param(Weather(34.9567, 0, 0), 0, "Gust 34.96 mph: Moderate", id="R1-gust-2dp"),
+        pytest.param(
+            Weather(54.96, 0, 0), 35_000, "Gust 54.96 mph with 35,000 lb load: No Travel", id="R4"
+        ),
+    ],
+)
+def test_display_precision(weather, load, reason):
+    assert classify(weather, load).reason.startswith(reason)
+
+
+def test_r1_noise_above_no_travel_edge():
+    assert rain_level(1.000000002) == N
+
+
+def test_r3_tiny_negative_noise_is_zero():
+    assert rain_level(-1e-10) == L
+    assert classify(Weather(10, -1e-10, 0), 0).incomplete is False
+    with pytest.raises(ValueError):
+        rain_level(-1e-9)
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        pytest.param(lambda: wind_level(250.1, 0), id="R5-gust"),
+        pytest.param(lambda: rain_level(20.1), id="R5-rain"),
+        pytest.param(lambda: snow_level(20.1), id="R5-snow"),
+    ],
+)
+def test_r5_level_functions_reject_implausible_values(call):
+    with pytest.raises(ValueError):
+        call()
+
+
+def test_r5_classify_treats_implausible_values_as_missing():
+    risk = classify(Weather(300, 25, 20.1), 0)
+    assert risk.overall is None
+    risk = classify(Weather(250, 20, 20), 0)
+    assert risk.overall == N
+    assert not risk.incomplete
+    risk = classify(Weather(300, 0.3, 0), 0)
+    assert risk.incomplete
+    assert risk.wind is None
+
+
+def test_negative_noise_edge_is_zero_for_classification_and_display():
+    risk = classify(Weather(10, -5e-10, 0), 0)
+    assert risk.rain == L
+    assert risk.reason == "Gust 10 mph, rain 0 in/hr and snow 0 in/hr: Low"
+    risk = classify(Weather(-5e-10, 0, 0), 0)
+    assert risk.wind == L
+    assert risk.reason == "Gust 0 mph, rain 0 in/hr and snow 0 in/hr: Low"

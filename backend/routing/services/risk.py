@@ -62,6 +62,11 @@ GUST_DECIMALS = 1
 PRECIP_DECIMALS = 3
 NOISE_DECIMALS = 9  # rounding that only removes float noise; never moves a band edge
 MAX_DECIMALS = NOISE_DECIMALS
+NEGATIVE_NOISE = 5e-10  # a value this close below zero is float noise and counts as 0
+
+# Sanity bounds: anything above is a unit mix-up (km/h or mm) and is not trusted.
+MAX_GUST_MPH = 250.0
+MAX_PRECIP_IN_HR = 20.0
 
 
 @dataclass(frozen=True)
@@ -82,20 +87,25 @@ class CheckpointRisk:
     reason: str
 
 
-def _is_valid_factor(value: object) -> bool:
-    """True for a real, finite number >= 0 (bools are not numbers here)."""
+def _is_valid_factor(value: object, maximum: float) -> bool:
+    """True for a real number in [0, maximum] (bools are not numbers here)."""
     return (
         isinstance(value, int | float)
         and not isinstance(value, bool)
         and math.isfinite(value)
-        and value >= 0
+        and -NEGATIVE_NOISE <= value <= maximum
     )
 
 
-def _clean(value: float, name: str) -> float:
-    if not _is_valid_factor(value):
-        raise ValueError(f"{name} must be a finite number >= 0, got {value!r}")
-    return round(value, NOISE_DECIMALS) + 0.0  # + 0.0 turns -0.0 into 0.0
+def _normalise(value: float) -> float:
+    """Remove float noise: round to 9 decimals, and turn tiny negatives and -0.0 into 0.0."""
+    return max(0.0, round(value, NOISE_DECIMALS))  # max() returns 0.0, never -0.0
+
+
+def _clean(value: float, name: str, maximum: float) -> float:
+    if not _is_valid_factor(value, maximum):
+        raise ValueError(f"{name} must be a number between 0 and {maximum}, got {value!r}")
+    return _normalise(value)
 
 
 def _check_load(load_lb: int) -> None:
@@ -104,7 +114,7 @@ def _check_load(load_lb: int) -> None:
 
 
 def wind_level(gust_mph: float, load_lb: int) -> Level:
-    gust = _clean(gust_mph, "gust_mph")
+    gust = _clean(gust_mph, "gust_mph", MAX_GUST_MPH)
     _check_load(load_lb)
     if gust >= GUST_NO_TRAVEL_MPH:
         return Level.NO_TRAVEL
@@ -120,7 +130,7 @@ def wind_level(gust_mph: float, load_lb: int) -> Level:
 def _precip_level(
     value: float, name: str, moderate: float, high: float, severe: float, no_travel_above: float
 ) -> Level:
-    rounded = _clean(value, name)
+    rounded = _clean(value, name, MAX_PRECIP_IN_HR)
     if rounded > no_travel_above:
         return Level.NO_TRAVEL
     if rounded >= severe:
@@ -159,16 +169,20 @@ def _format(value: float, decimals: int) -> str:
     return f"{value:.{decimals}f}".rstrip("0").rstrip(".")
 
 
-def _shown(
-    value: float, base_decimals: int, level: Level, level_of: Callable[[float], Level]
-) -> str:
-    """Number for the reason text. Adds decimals until the shown number has the same level."""
-    value = _clean(value, "value")
-    for decimals in range(base_decimals, MAX_DECIMALS + 1):
+def _shown(value: float, base_decimals: int, key: Callable[[float], object]) -> str:
+    """Number for the reason text: adds decimals until the shown number has the value's key."""
+    value = _normalise(value)
+    for decimals in range(base_decimals, MAX_DECIMALS):
         text = _format(value, decimals)
-        if level_of(float(text)) == level:
+        if key(float(text)) == key(value):
             return text
     return _format(value, MAX_DECIMALS)
+
+
+def _gust_band(gust: float) -> int:
+    """Load-free band of a gust: how many gust thresholds it has reached."""
+    thresholds = (GUST_MODERATE_MPH, GUST_HIGH_MPH, GUST_SEVERE_MPH, GUST_NO_TRAVEL_MPH)
+    return sum(gust >= t for t in thresholds)
 
 
 def _join(parts: list[str]) -> str:
@@ -177,9 +191,9 @@ def _join(parts: list[str]) -> str:
     return ", ".join(parts[:-1]) + " and " + parts[-1]
 
 
-def _factor(value: float | None) -> float | None:
+def _factor(value: float | None, maximum: float) -> float | None:
     """The factor value, or None when it is missing or unusable."""
-    return value if _is_valid_factor(value) else None
+    return value if _is_valid_factor(value, maximum) else None
 
 
 def classify(weather: Weather | None, load_lb: int) -> CheckpointRisk:
@@ -187,9 +201,9 @@ def classify(weather: Weather | None, load_lb: int) -> CheckpointRisk:
     if weather is None:
         return CheckpointRisk(None, None, None, None, False, UNKNOWN_REASON)
 
-    gust = _factor(weather.gust_mph)
-    rain = _factor(weather.rain_in_hr)
-    snow = _factor(weather.snow_in_hr)
+    gust = _factor(weather.gust_mph, MAX_GUST_MPH)
+    rain = _factor(weather.rain_in_hr, MAX_PRECIP_IN_HR)
+    snow = _factor(weather.snow_in_hr, MAX_PRECIP_IN_HR)
 
     wind_lvl = None if gust is None else wind_level(gust, load_lb)
     rain_lvl = None if rain is None else rain_level(rain)
@@ -202,15 +216,15 @@ def classify(weather: Weather | None, load_lb: int) -> CheckpointRisk:
     overall = max(present)
     phrases: list[str] = []
     if gust is not None and wind_lvl == overall:
-        number = _shown(gust, GUST_DECIMALS, overall, lambda g: wind_level(g, load_lb))
+        number = _shown(gust, GUST_DECIMALS, lambda g: (wind_level(g, load_lb), _gust_band(g)))
         phrase = f"gust {number} mph"
-        if wind_lvl >= Level.HIGH:
+        if overall >= Level.HIGH:  # wind_lvl equals overall here
             phrase += f" with {load_lb:,} lb load"
         phrases.append(phrase)
     if rain is not None and rain_lvl == overall:
-        phrases.append(f"rain {_shown(rain, PRECIP_DECIMALS, overall, rain_level)} in/hr")
+        phrases.append(f"rain {_shown(rain, PRECIP_DECIMALS, rain_level)} in/hr")
     if snow is not None and snow_lvl == overall:
-        phrases.append(f"snow {_shown(snow, PRECIP_DECIMALS, overall, snow_level)} in/hr")
+        phrases.append(f"snow {_shown(snow, PRECIP_DECIMALS, snow_level)} in/hr")
 
     text = _join(phrases)
     reason = f"{text[0].upper()}{text[1:]}: {overall.label}"

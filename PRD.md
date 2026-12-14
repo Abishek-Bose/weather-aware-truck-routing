@@ -117,7 +117,7 @@ Sixteen requirements cover the spec. Each one has acceptance criteria that QA te
 | ID | Requirement | Acceptance criteria | Priority |
 | --- | --- | --- | --- |
 | FR-5 | Three route options | 3 distinct routes from the routing API; if it returns fewer, add via-point detours; routes sharing over 90% of their distance count as duplicates; if still fewer than 3, show what exists with "Only 2 distinct routes found" | Must |
-| FR-6 | Checkpoints | Placed every N mi along the route geometry from mile 0, plus one at the destination; each has a mile marker, coordinates and ETA | Must |
+| FR-6 | Checkpoints | Placed every N mi along the route geometry from mile 0, plus one at the destination; an interval mark within 0.5 mi of the destination is dropped, so no two markers stack at the end; mile markers are scaled to the routing API's distance; each has a mile marker, coordinates and ETA | Must |
 | FR-7 | ETA at each checkpoint | Departure plus the routing API's cumulative travel time to that point, interpolated within a segment; never distance times a constant speed | Must |
 | FR-8 | Weather at ETA | Gust, rain, showers and snowfall come from the first hourly row at or after the ETA, because each row covers the hour before its timestamp (ETA 14:20 uses the 15:00 row, covering 14:00–15:00); sustained wind uses the nearest hour; wind in mph, rain and snowfall in in/hr; an ETA past the forecast horizon gives Unknown | Must |
 
@@ -127,7 +127,7 @@ Sixteen requirements cover the spec. Each one has acceptance criteria that QA te
 | --- | --- | --- | --- |
 | FR-9 | Checkpoint risk level | Applies §4 exactly; returns the overall level, each factor's level, and a reason such as "Gust 47 mph with 35,000 lb load: No Travel" | Must |
 | FR-10 | Route summary | Distance (mi), drive time, miles at each level, distance-weighted average risk, worst level, No Travel flag | Must |
-| FR-11 | Recommendation | Ranked in the §4 order; exactly one route gets "Recommended" with a reason comparing it to the runner-up; if every route has No Travel miles, a "Do not depart at this time" banner replaces the badge | Must |
+| FR-11 | Recommendation | Ranked in the §4 order; at most one route gets "Recommended" with a reason comparing it to the runner-up; a recommended route never has No Travel miles and has a forecast for at least 90% of its miles; if every route has No Travel miles, a "Do not depart at this time" banner replaces the badge; if no route qualifies for lack of forecast, a "Not enough forecast to recommend a route" banner replaces it | Must |
 
 ### Map and heatmap
 
@@ -175,11 +175,17 @@ Unknown checkpoints are left out of the average and counted separately; the card
 
 ### Ranking order
 
-1. Fewest No Travel miles (our addition: the spec ranks Severe, and No Travel is worse)
-2. Fewest Severe miles
-3. Fewest High miles
-4. Lowest average risk
-5. Shortest drive time
+The first three checks are our additions: the spec's list starts at Severe miles and says nothing about missing forecasts.
+
+1. Any No Travel miles at all: a route with none ranks above every route with some
+2. Forecast coverage: a route with a forecast for at least 90% of its miles ranks above one without
+3. Fewest No Travel miles
+4. Fewest Severe miles
+5. Fewest High miles
+6. Lowest average risk
+7. Shortest drive time
+
+Only a route that passes checks 1 and 2 can be recommended, so missing weather never counts as safe weather. If every route has No Travel miles, the banner reads "Do not depart at this time". If every route without No Travel miles lacks a forecast for over 10% of its miles, no route is recommended and the banner reads "Not enough forecast to recommend a route".
 
 Ties compare miles rounded to 0.1 mi and average risk rounded to 0.01. The reason line names the deciding rule, for example "Route B: 0 Severe mi vs 42 on Route A, 38 min longer".
 
@@ -191,6 +197,7 @@ Ties compare miles rounded to 0.1 mi and average risk rounded to 0.01. The reaso
 | Rain = rain + showers, not total precipitation | Total precipitation also counts melted snow |
 | Snow = snowfall depth per hour | The spec's 0.5–3 in/hr thresholds match depth, not water content |
 | No forecast at all gives Unknown; a missing factor uses the worst known factor and is flagged "incomplete" | Treating missing data as Low would hide risk |
+| A route missing forecast for over 10% of its miles can't be recommended | Unknown miles would otherwise count as zero risk miles, and a route we know least about could win |
 | All calculations in UTC; times shown in the checkpoint's local zone | Long trips cross time zones |
 | ETAs assume continuous driving | Hours-of-service breaks are out of scope; noted in the README |
 | Gust, rain and snow use the first hourly row at or after the ETA | Open-Meteo gives these as the maximum or sum over the hour before each timestamp, so that row covers the hour the truck is there |
@@ -212,7 +219,7 @@ The recommended route uses the accent colour everywhere it appears: banner, card
 | --- | --- | --- |
 | Trip panel (left, 380 px) | Origin, destination, departure, load weight, interval, Find routes button | Collapses to a one-line summary after search; Edit reopens it |
 | Route cards | Letter A/B/C, distance, drive time, Severe and High miles, average risk, a stacked bar of miles per level | Hover highlights the route on the map and back; click selects it and fits the map |
-| Recommendation banner | "Recommended: Route B" plus the reason line | Turns red "Do not depart at this time" when every route has No Travel miles |
+| Recommendation banner | "Recommended: Route B" plus the reason line | Turns red "Do not depart at this time" when every route has No Travel miles; turns grey "Not enough forecast to recommend a route" when no route has enough forecast |
 | Map | Light basemap, all routes coloured per stretch with an outline and letter labels, checkpoint dots, truck markers, heatmap at 40–50% opacity | Recommended route drawn on top; other routes at 60% opacity until hovered, still in their risk colours; Low dots smaller at low zoom |
 | Checkpoint popup | Mile, ETA with time zone, gust and sustained wind, rain, snow, level chip, reason | Opens on hover, stays pinned on click, closes with Esc |
 | Forecast bar (bottom) | Play and pause, 0–48 h slider, label "Shading: weather at Tue 14:00 CST", metric toggle, colour legend | Recolours the heatmap instantly; arrow keys ±1 h, Shift+arrow ±6 h, Space plays |
@@ -228,6 +235,7 @@ The map shows two times at once: route colours are the weather when the truck re
 | Success | 3 cards, routes on the map, heatmap fades in after the routes |
 | Partial data | Grey Unknown checkpoints and a card note such as "12 mi without forecast" |
 | No safe route | Red banner, every card shows its No Travel miles, no Recommended badge |
+| Not enough forecast | Grey banner, every card shows its miles without forecast, no Recommended badge, Retry button |
 | Fewer than 3 routes | Cards for the routes found and a note explaining why |
 | Error | Inline message saying what failed, and a Retry button; the form keeps its values |
 | Demo | Purple "Demo data" badge pinned beside the title until the user leaves the demo |
@@ -309,6 +317,7 @@ The heatmap reuses steps 6–7 on a corridor grid for every hour from 0 to 48.
 | Layer | Choice | Why |
 | --- | --- | --- |
 | Frontend | React + TypeScript, built with Vite | Typed components, fast builds |
+| UI components | Material UI (MUI) with one custom theme | The hiring team's own stack. Accessible Autocomplete, Slider, Alert and Card come built in, and the theme holds the risk colours, spacing and type scale in one place. Components are imported one by one so unused ones stay out of the bundle. The departure time uses a plain `datetime-local` field rather than MUI X date pickers, to keep the bundle small. The slider's change handler updates only the heatmap layer's hour, so dragging never re-renders the cards or the form |
 | Map | MapLibre GL JS + deck.gl | WebGL can recolour thousands of heatmap cells per frame. The heatmap is a grid of cells with one precomputed colour array per hour, swapped as the slider moves; not deck.gl's `HeatmapLayer`, which shows how densely points are packed rather than weather values |
 | Data fetching | TanStack Query | Caching, request cancellation, loading and error states |
 | Backend | Django + Django REST Framework | Required by the spec; serializers validate input |
@@ -481,11 +490,14 @@ Unit tests at every threshold edge prove the risk and ranking logic. Six end-to-
 | K-04 | A and B equal on risk; A 5 h, B 5.5 h | A: shorter drive time |
 | K-05 | A: 5 / 0 / 0 / 0.5 / 5 h; B: 0 / 30 / 0 / 1.5 / 6 h | B: No Travel miles rank first |
 | K-06 | Every route has No Travel miles | No Recommended badge; "Do not depart" banner |
+| K-07 | A: 0.04 No Travel mi, nothing else; B: 0 / 5 Severe mi | B: any No Travel miles rank last, even below the 0.1 mi rounding |
+| K-08 | A: 25 High mi, full forecast; B: 0 risk mi, 40% of miles without forecast | A: B lacks forecast for over 10% of its miles |
+| K-09 | A has No Travel miles; B: 0 risk mi, 40% of miles without forecast | No Recommended badge; "Not enough forecast" banner |
 
 ### End-to-end scenarios
 
 1. **Happy path.** Chicago to Denver, 25 mi interval: 3 routes, one Recommended badge, every checkpoint popup shows ETA, wind, rain, snow and level.
-2. **Interval switch.** 10, 25 and 50 mi: checkpoint count equals distance ÷ interval, rounded up, plus 1, on each route.
+2. **Interval switch.** 10, 25 and 50 mi: checkpoint count equals (distance − 0.5) ÷ interval, rounded up, plus 1, and at least 2, on each route. The −0.5 drops an interval mark that would sit within 0.5 mi of the destination: 100 mi at 25 gives 5, 100.6 mi gives 6.
 3. **Load weight flips risk.** Storm demo at 20,000 lb, then 45,000 lb: a 45–54 mph stretch changes from Severe to No Travel and the recommendation updates.
 4. **Slider.** Drag from 0 to 48 h: zero requests to `/api/`, truck markers move, the time label updates every step.
 5. **API failure.** Routing mock returns 500: an error message with Retry appears, and Retry succeeds once the mock recovers.
