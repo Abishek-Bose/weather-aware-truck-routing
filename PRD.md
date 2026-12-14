@@ -372,6 +372,7 @@ One table, `PlanSnapshot`: `id` (UUID), `request` (JSON), `response` (JSON), `cr
 
 ```text
 /backend
+  .env.example       Django settings and routing API key (no real values)
   config/            settings, urls
   routing/
     api/             views, serializers, urls
@@ -379,12 +380,13 @@ One table, `PlanSnapshot`: `id` (UUID), `request` (JSON), `response` (JSON), `cr
     clients/         routing_client, weather_client
     tests/           unit and integration tests, recorded API responses
 /frontend
+  .env.example       API base URL
   src/components/    TripPanel, RouteCards, MapView, ForecastBar
   src/api/           typed fetchers
   src/lib/           colour scale, formatters
 /docs/images         architecture, screen layout, roadmap diagrams
 /docs/qa             end-to-end test runs in Chrome: steps, screenshots, results
-README.md   PRD.md   ROADMAP.md   .env.example   .github/workflows/ci.yml
+README.md   PRD.md   ROADMAP.md   .github/workflows/ci.yml
 ```
 
 ---
