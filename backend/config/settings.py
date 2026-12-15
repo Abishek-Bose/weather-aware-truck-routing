@@ -110,24 +110,81 @@ REST_FRAMEWORK = {
 # entries would evict them before the next request.
 CACHE_MAX_ENTRIES = 20_000
 
+# The cache holds weather, routes, place searches, heatmaps and the rate-limit counts.
 # "locmem" (default) is per process: each server instance keeps its own copy, and a request on a
 # fresh instance fetches again. "db" is shared between instances; create its table once with
-# `manage.py createcachetable`. Every cache call is then a database query.
-if os.environ.get("DJANGO_CACHE", "").strip().lower() == "db":
+# `manage.py createcachetable`. Every cache call is then a database query. "redis" is shared
+# between instances and needs REDIS_URL; it has no entry limit, every key expires on its own.
+REDIS_CONNECT_TIMEOUT_S = 1.0
+REDIS_TIMEOUT_S = 2.0  # per command
+REDIS_HEALTH_CHECK_S = 30  # ping a connection idle longer than this before using it
+# A shared cache outlives a deploy, and its values are pickled Python objects. Each Vercel
+# deployment reads and writes its own keys, so new code never unpickles what older code wrote.
+_deployment = os.environ.get("VERCEL_DEPLOYMENT_ID", "").strip() or "local"
+CACHE_KEY_PREFIX = f"weather-routing:{_deployment}"
+
+_cache = os.environ.get("DJANGO_CACHE", "").strip().lower() or "locmem"
+if _cache == "redis":
+    from redis.backoff import NoBackoff
+    from redis.connection import parse_url
+    from redis.exceptions import ConnectionError as RedisConnectionError
+    from redis.retry import Retry
+
+    REDIS_URL = os.environ.get("REDIS_URL", "").strip()
+    if not REDIS_URL:
+        raise ImproperlyConfigured("DJANGO_CACHE=redis needs REDIS_URL (redis:// or rediss://)")
+    _redis_parts = urlparse(REDIS_URL)
+    _redis_scheme = _redis_parts.scheme
+    if _redis_scheme not in {"redis", "rediss"}:
+        raise ImproperlyConfigured("REDIS_URL must start with redis:// or rediss://")
+    # Checked here because the client reads the URL only on first use, where a bad one would fail
+    # every request. The message leaves out the URL: it carries the password.
+    try:
+        _redis_host = parse_url(REDIS_URL).get("host")
+    except ValueError:
+        _redis_host = None
+    # An "@" after the host means a / # or ? in the password cut the URL short.
+    _after_host = _redis_parts.path + _redis_parts.query + _redis_parts.fragment
+    if not _redis_host or "@" in _after_host:
+        raise ImproperlyConfigured(
+            "REDIS_URL is not a valid URL (percent-encode / # ? @ in the password)"
+        ) from None
+    if _redis_scheme == "redis" and not DEBUG:
+        # The URL carries the password; outside development it must travel over TLS.
+        raise ImproperlyConfigured("REDIS_URL must use rediss:// (TLS) when DJANGO_DEBUG is off")
+    CACHES = {
+        "default": {
+            "BACKEND": "routing.cache.SafeRedisCache",
+            "LOCATION": REDIS_URL,
+            "KEY_PREFIX": CACHE_KEY_PREFIX,
+            "OPTIONS": {
+                "socket_connect_timeout": REDIS_CONNECT_TIMEOUT_S,
+                "socket_timeout": REDIS_TIMEOUT_S,
+                "health_check_interval": REDIS_HEALTH_CHECK_S,
+                # One more try when the server dropped the connection. Not on a timeout: each
+                # retry would wait the full timeout again.
+                "retry": Retry(NoBackoff(), 1, supported_errors=(RedisConnectionError,)),
+            },
+        }
+    }
+elif _cache == "db":
     CACHES = {
         "default": {
             "BACKEND": "django.core.cache.backends.db.DatabaseCache",
             "LOCATION": "django_cache",
+            "KEY_PREFIX": CACHE_KEY_PREFIX,
             "OPTIONS": {"MAX_ENTRIES": CACHE_MAX_ENTRIES},
         }
     }
-else:
+elif _cache == "locmem":
     CACHES = {
         "default": {
             "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
             "OPTIONS": {"MAX_ENTRIES": CACHE_MAX_ENTRIES},
         }
     }
+else:
+    raise ImproperlyConfigured(f"DJANGO_CACHE must be locmem, db or redis, got {_cache!r}")
 
 LOGGING = {
     "version": 1,

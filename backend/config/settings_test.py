@@ -14,6 +14,10 @@ if not os.environ.get("DJANGO_SECRET_KEY"):
 if not os.environ.get("DATABASE_URL"):
     os.environ["DATABASE_URL"] = "postgres://test:test@localhost:5432/weather_routing"
 
+# Tests never use a shared cache from the environment: cache.clear() in a test would empty it
+# for a running server too (on Redis it flushes the whole database).
+os.environ["DJANGO_CACHE"] = "locmem"
+
 from .settings import *  # noqa: E402, F403
 
 # The collected static directory does not exist in a test run, and WhiteNoise warns about that.

@@ -5,4 +5,5 @@ djangorestframework==3.18.3
 httpx==0.29.0
 psycopg[binary]==3.3.10
 python-dotenv==1.2.4
+redis==8.2.1
 whitenoise==6.12.0

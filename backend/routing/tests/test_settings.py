@@ -1,43 +1,8 @@
-import importlib.util
-from pathlib import Path
-
 import pytest
+import redis
 from django.core.exceptions import ImproperlyConfigured
 
-ENV_NAMES = (
-    "DJANGO_DEBUG",
-    "DJANGO_SECRET_KEY",
-    "DJANGO_ALLOWED_HOSTS",
-    "DJANGO_CSRF_TRUSTED_ORIGINS",
-    "DJANGO_SECURE_SSL_REDIRECT",
-    "DJANGO_HSTS_SECONDS",
-    "DJANGO_CACHE",
-    "DJANGO_NUM_PROXIES",
-    "DATABASE_URL",
-    "DATABASE_SSL_REQUIRE",
-    "VERCEL_PROJECT_PRODUCTION_URL",
-    "VERCEL_URL",
-)
-SETTINGS_FILE = Path(__file__).resolve().parents[2] / "config" / "settings.py"
 URL = "postgres://user:pw@db.example.com:5432/app"
-
-
-@pytest.fixture
-def load(monkeypatch):
-    """Run config/settings.py as a fresh module under a clean environment plus the given values."""
-    monkeypatch.setattr("dotenv.load_dotenv", lambda *args, **kwargs: False)  # ignore a local .env
-
-    def _load(**env):
-        for name in ENV_NAMES:
-            monkeypatch.delenv(name, raising=False)
-        for name, value in env.items():
-            monkeypatch.setenv(name, value)
-        spec = importlib.util.spec_from_file_location("settings_under_test", SETTINGS_FILE)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        return module
-
-    return _load
 
 
 def production(**extra):
@@ -133,7 +98,87 @@ def test_vercel_hosts_are_added_once_and_only_when_set(load):
 
 def test_cache_is_the_database_cache_when_asked(load):
     assert "locmem" in load(**production()).CACHES["default"]["BACKEND"]
+    assert "locmem" in load(**production(DJANGO_CACHE=" LocMem ")).CACHES["default"]["BACKEND"]
     assert "db" in load(**production(DJANGO_CACHE="db")).CACHES["default"]["BACKEND"]
+
+
+REDIS_TLS_URL = "rediss://default:secret@cache-1.upstash.io:6379"
+
+
+def test_redis_cache_uses_the_url_with_short_timeouts(load):
+    settings = load(**production(DJANGO_CACHE="redis", REDIS_URL=f" {REDIS_TLS_URL} "))
+    cache = settings.CACHES["default"]
+    assert cache["BACKEND"] == "routing.cache.SafeRedisCache"
+    assert cache["LOCATION"] == REDIS_TLS_URL
+    assert cache["KEY_PREFIX"] == "weather-routing:local"
+    options = cache["OPTIONS"]
+    assert options["socket_connect_timeout"] == 1.0
+    assert options["socket_timeout"] == 2.0
+    assert options["health_check_interval"] == 30
+    assert options["retry"].get_retries() == 1
+    assert "MAX_ENTRIES" not in options  # Redis has no entry limit; keys expire on their own
+
+
+def test_redis_retries_a_dropped_connection_but_never_a_timeout(load):
+    options = load(**production(DJANGO_CACHE="redis", REDIS_URL=REDIS_TLS_URL)).CACHES["default"]
+    pool = redis.ConnectionPool.from_url(REDIS_TLS_URL, **options["OPTIONS"])
+    retry = pool.make_connection().retry  # the policy a real connection ends up with
+    assert retry.get_retries() == 1
+    assert retry._supported_errors == (redis.exceptions.ConnectionError,)
+
+
+def test_redis_cache_needs_a_redis_url(load):
+    with pytest.raises(ImproperlyConfigured, match="needs REDIS_URL"):
+        load(**production(DJANGO_CACHE="redis"))
+    with pytest.raises(ImproperlyConfigured, match="needs REDIS_URL"):
+        load(**production(DJANGO_CACHE="redis", REDIS_URL="  "))
+    with pytest.raises(ImproperlyConfigured, match=r"redis:// or rediss://"):
+        load(**production(DJANGO_CACHE="redis", REDIS_URL="https://cache-1.upstash.io"))
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "rediss://default:Secr/etPart@cache-1.upstash.io:6379",  # "/" ends the host part early
+        "rediss://default:Secr#etPart@cache-1.upstash.io:6379",
+        "rediss://default:123/Secret@cache-1.upstash.io:6379",  # would parse as port 123
+        "rediss://default:123#Secret@cache-1.upstash.io:6379",
+        "rediss://default:123?Secret@cache-1.upstash.io:6379",
+        "rediss://",
+        "rediss://default:Secret@:6379",
+    ],
+)
+def test_a_malformed_redis_url_stops_startup_without_showing_it(load, url):
+    with pytest.raises(ImproperlyConfigured, match="REDIS_URL is not a valid URL") as raised:
+        load(**production(DJANGO_CACHE="redis", REDIS_URL=url))
+    assert "Secr" not in str(raised.value)
+    assert raised.value.__cause__ is None
+
+
+def test_redis_without_tls_is_for_development_only(load):
+    plain = "redis://localhost:6379/0"
+    with pytest.raises(ImproperlyConfigured, match="rediss://"):
+        load(**production(DJANGO_CACHE="redis", REDIS_URL=plain))
+    dev = load(DATABASE_URL=URL, DJANGO_DEBUG="true", DJANGO_CACHE="redis", REDIS_URL=plain)
+    assert dev.CACHES["default"]["LOCATION"] == plain
+
+
+def test_redis_url_is_ignored_unless_the_redis_cache_is_chosen(load):
+    s = load(**production(REDIS_URL="redis://plain-text-is-not-checked-here"))
+    assert "locmem" in s.CACHES["default"]["BACKEND"]
+
+
+def test_shared_caches_keep_each_deployment_apart(load):
+    shared = {"DJANGO_CACHE": "redis", "REDIS_URL": REDIS_TLS_URL}
+    on_vercel = load(**production(**shared, VERCEL_DEPLOYMENT_ID=" dpl_7Hd2 "))
+    assert on_vercel.CACHES["default"]["KEY_PREFIX"] == "weather-routing:dpl_7Hd2"
+    db = load(**production(DJANGO_CACHE="db", VERCEL_DEPLOYMENT_ID="dpl_7Hd2"))
+    assert db.CACHES["default"]["KEY_PREFIX"] == "weather-routing:dpl_7Hd2"
+
+
+def test_an_unknown_cache_name_is_an_error(load):
+    with pytest.raises(ImproperlyConfigured, match="locmem, db or redis, got 'reddis'"):
+        load(**production(DJANGO_CACHE="reddis"))
 
 
 def test_logging_goes_to_stdout_and_http_libraries_stay_quiet(load):

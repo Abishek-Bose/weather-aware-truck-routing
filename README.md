@@ -123,7 +123,8 @@ The database user needs the `CREATEDB` privilege, because the tests create `test
 | `DJANGO_DEBUG` | `true` for local work. |
 | `DJANGO_ALLOWED_HOSTS` | Comma-separated hosts. Default `localhost,127.0.0.1`. |
 | `CORS_ALLOWED_ORIGINS` | Comma-separated origins of the frontend. Default `http://localhost:5173`. |
-| `DJANGO_CACHE` | Set to `db` to share the cache between workers (run `createcachetable`). Empty uses a per-process cache. |
+| `DJANGO_CACHE` | Empty uses a per-process memory cache. `redis` shares it between server instances (needs `REDIS_URL`). `db` shares it through PostgreSQL (run `createcachetable`). |
+| `REDIS_URL` | Only with `DJANGO_CACHE=redis`. Must be `rediss://` (TLS) unless `DJANGO_DEBUG` is true. |
 
 Open-Meteo needs no key.
 
@@ -156,7 +157,10 @@ Both halves run as free Vercel (Hobby) projects from this repository. The databa
   - `DJANGO_SECRET_KEY`: a long random value.
   - `CORS_ALLOWED_ORIGINS`: the frontend URL.
   - `DJANGO_NUM_PROXIES=1`. Vercel replaces `X-Forwarded-For` with the client's address, and the rate limiter reads it from there.
-- The in-memory cache belongs to one function instance, and so do the rate-limit counters. A request that reaches a fresh instance fetches the weather again and starts new counts.
+  - `DJANGO_CACHE=redis` and `REDIS_URL`: a free Upstash Redis database in us-east-1, next to the function.
+- **Shared cache.** Vercel runs several function instances, and each starts empty. With Redis, weather, routes, place searches, heatmaps and rate-limit counts are shared: a forecast fetched once serves every instance for 30 minutes, which keeps Open-Meteo calls down. Each deployment uses its own keys (`weather-routing:<deployment id>`), because cached values are Python objects that newer code might read wrongly.
+- **If Redis fails**, the request still works. A read counts as a miss and a write is skipped, with a one-line warning in the log. Timeouts are 1 s to connect and 2 s per command, and only a dropped connection is retried, so the failing call costs about 2 s. The instance then leaves Redis alone for 30 seconds, so the rest of the request and the next ones do not wait at all. During that time rate limits are not enforced. A malformed `REDIS_URL` stops the server at startup instead.
+- Upstash's free plan allows 500,000 commands and 10 GB of traffic a month. A new long plan with its heatmap writes about 600 weather cells; a repeated one is a few reads. Past the limit, Upstash rejects commands and the app runs as if Redis were down.
 
 **Why not Render.** Open-Meteo's free limit counts calls per IP address. On Render's free plan many apps share a few outgoing addresses per region. In Oregon, Ohio and Frankfurt the daily limit was already used up before this app's first request, so every checkpoint came back Unknown. The same request from a Vercel function got its forecast. That was observed on 14 Dec 2026, not guaranteed: Vercel's free plan also sends traffic from shared, changing addresses, so a busy address could hit the same limit.
 
@@ -179,7 +183,7 @@ cd backend && ruff check . && ruff format --check . && pytest
 cd frontend && npm run lint && npm run typecheck && npm run format:check && npm run test && npm run build
 ```
 
-Counts: 497 backend tests, 139 frontend tests in 16 files, and 6 end-to-end scenarios in Chrome, plus the layout check.
+Counts: 521 backend tests, 139 frontend tests in 16 files, and 6 end-to-end scenarios in Chrome, plus the layout check.
 
 ## Assumptions and known limits
 
@@ -196,11 +200,11 @@ Counts: 497 backend tests, 139 frontend tests in 16 files, and 6 end-to-end scen
 - **Free-tier cold start.** After idle time the first request starts a new function instance, and the free Neon database may need a moment to wake up, so it takes longer.
 - **US only.** Place search is limited to the US, and there is no handling for crossing the antimeridian.
 - **Route shapes.** The map draws a simplified copy of each route (0.03 mi tolerance). Checkpoints use the full geometry.
-- Rate limits: plan 30 per minute, heatmap 30 per minute, geocode 60 per minute, counted per server instance.
+- Rate limits: plan 30 per minute, heatmap 30 per minute, geocode 60 per minute. With Redis they are shared by all server instances; with the memory cache each instance counts on its own.
 
 ### Known issues
 
-- The cache size limit counts entries, not memory.
+- The memory and database caches limit the number of entries, not their size. Redis has no entry limit; every key expires on its own.
 - Only the backend's production and per-deployment Vercel domains are allowed hosts. Its branch aliases return 400 unless they are added to `DJANGO_ALLOWED_HOSTS`.
 - The "at least 1 mi apart" error is styled differently from the other field errors.
 - Slider hour 0 is the departure hour rounded down, so an 08:30 departure shows 08:00.
