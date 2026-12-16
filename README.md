@@ -2,7 +2,7 @@
 
 A React and Django app that picks the safest truck route by checking the forecast where the truck will be, at the time it gets there. You enter an origin, a destination, a departure time and a load weight. The app returns up to three truck routes, scores the weather risk every 10, 25 or 50 miles, recommends one route with a plain reason, and draws a risk heatmap with a 0 to 48 hour slider.
 
-- **Live app:** https://weather-aware-truck-routing-one-liard.vercel.app (API: https://weather-routing-api-nu.vercel.app/api/health)
+- **Live app:** https://truck-weather-routing-ivory.vercel.app (API: https://truck-weather-routing-api-two.vercel.app/api/health)
 - **Walkthrough video:** TODO
 
 ## How a plan is built
@@ -152,12 +152,12 @@ Both halves run as free Vercel (Hobby) projects from this repository. The databa
 - `vercel.json` runs `python manage.py migrate --noinput` as the build command and pins the function to `iad1` (Washington, D.C.). The build imports the settings, so `DATABASE_URL` and `DJANGO_SECRET_KEY` must be set for every environment that builds (Production, and Preview if used). A preview build migrates the same database.
 - The project's own domains (`VERCEL_PROJECT_PRODUCTION_URL`, `VERCEL_URL`) are added to the allowed hosts automatically.
 - Environment variables to set in the project:
-  - `DATABASE_URL`: the Neon connection string (the host without `-pooler`), with `sslmode=require`.
+  - `DATABASE_URL`: the Neon connection string, with `sslmode=require`. The pooled (`-pooler`) host works too: the app turns off server-side cursors for it, which PgBouncer cannot keep.
   - `ROUTING_API_KEY`
   - `DJANGO_SECRET_KEY`: a long random value.
   - `CORS_ALLOWED_ORIGINS`: the frontend URL.
   - `DJANGO_NUM_PROXIES=1`. Vercel replaces `X-Forwarded-For` with the client's address, and the rate limiter reads it from there.
-  - `DJANGO_CACHE=redis` and `REDIS_URL`: a free Upstash Redis database in us-east-1, next to the function.
+  - `DJANGO_CACHE=redis` and `REDIS_URL`: a free Upstash Redis database in Washington, D.C. (`iad1`), next to the function, with eviction on. Creating it from the project's Storage tab sets `REDIS_URL`.
 - **Shared cache.** Vercel runs several function instances, and each starts empty. With Redis, weather, routes, place searches, heatmaps and rate-limit counts are shared: a forecast fetched once serves every instance for 30 minutes, which keeps Open-Meteo calls down. Each deployment uses its own keys (`weather-routing:<deployment id>`), because cached values are Python objects that newer code might read wrongly.
 - **If Redis fails**, the request still works. A read counts as a miss and a write is skipped, with a one-line warning in the log. Timeouts are 1 s to connect and 2 s per command, and only a dropped connection is retried, so the failing call costs about 2 s. The instance then leaves Redis alone for 30 seconds, so the rest of the request and the next ones do not wait at all. During that time rate limits are not enforced. A malformed `REDIS_URL` stops the server at startup instead.
 - Upstash's free plan allows 500,000 commands and 10 GB of traffic a month. A new long plan with its heatmap writes about 600 weather cells; a repeated one is a few reads. Past the limit, Upstash rejects commands and the app runs as if Redis were down.
